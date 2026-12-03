@@ -138,6 +138,18 @@ check 'cap: every removal survives a wall of additions',
                  pkg: 'p/q-bin', old_pvr: '1', newver: '2', old_pv: '1', payload: true, smoke: 'ok')),
       must: ['- usr/lib/x/zz-removed-1.so', '- usr/lib/x/zz-removed-2.so', '… 32 more additions']
 
+# H3. removals are capped too: thousands of removed paths must not overflow GitHub's body limit
+many_removed = (1..3000).map { |i| format('opt/app/resources/app/node_modules/pkg-%04d/lib/index.js', i) }.join("\n")
+huge = render(ctx(ev_with('h3', 'tree-added-real.txt' => many_added + "\n",
+                                'tree-removed-real.txt' => many_removed + "\n"),
+                  pkg: 'p/q-bin', old_pvr: '1', newver: '2', old_pv: '1', payload: true, smoke: 'ok'))
+check 'cap: a wall of removals is truncated too',
+      huge,
+      must: ['**payload diff vs 1** (+150/-3000)', '- opt/app/resources/app/node_modules/pkg-0120/lib/index.js',
+             '… 2880 more removals', '… 150 more additions'],
+      absent: ['pkg-0121/']
+check_eq 'cap: the body stays far below GitHub\'s 65536-character limit', huge.size < 20_000, true
+
 # H. content-hash asset churn only (structural add/remove empty) -> no dump, churn noted, no escalate
 check 'payload: asset churn only -> no structural change, churn counted',
       render(ctx(ev_with('h', 'tree-added-real.txt' => '', 'tree-removed-real.txt' => '',
