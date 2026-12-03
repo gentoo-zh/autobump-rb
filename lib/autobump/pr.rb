@@ -212,14 +212,17 @@ module Autobump
         return ["- diff vs #{c.old_pvr}: #{empty}"]
       end
       cap = 120
-      # every removal, then as many additions as fit: a removal is the side that can break the
-      # package, so it must not sort past the cap behind a wall of additions.
-      shown_added = added.first([cap - removed.size, 0].max)
-      entries = shown_added.map { |p| [p, '+'] } + removed.map { |p| [p, '-'] }
+      # removals first, then as many additions as fit: a removal is the side that can break the
+      # package, so it must not sort past the cap behind a wall of additions. Removals are capped
+      # too, or a release that drops thousands of files makes a body GitHub refuses (65536 chars).
+      shown_removed = removed.first(cap)
+      shown_added = added.first(cap - shown_removed.size)
+      entries = shown_added.map { |p| [p, '+'] } + shown_removed.map { |p| [p, '-'] }
       # sort by path so related changes sit together: a rename shows -old/+new adjacent,
       # and same-directory changes cluster instead of scattering across an all-+/all-- split.
       entries.sort_by! { |p, _| p }
       diff = entries.map { |p, s| "#{s} #{p}" }
+      diff << "… #{removed.size - shown_removed.size} more removals" if shown_removed.size < removed.size
       diff << "… #{added.size - shown_added.size} more additions" if shown_added.size < added.size
       ['', "**#{kind} diff vs #{c.old_pvr}** (+#{added.size}/-#{removed.size})#{note}",
        '<details><summary>show</summary>', '', '```diff', *diff, '```', '</details>']
