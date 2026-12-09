@@ -55,6 +55,7 @@ bundle = [
 
 ["cat/plain"]
 autobump = true
+prefix = "rust-v"
 
 ["cat/pair"]
 bundle = [
@@ -628,13 +629,13 @@ class SyncKickTest(Harness):
         self.assertNotIn("/repos/gentoo-zh-drafts/drafts/actions/workflows?per_page=100", self.listed())
         self.assertEqual([(c[1], c[2], c[3]) for c in self.posts()],
                          [("/repos/gentoo-zh-drafts/plain/actions/workflows/11/dispatches", "Bearer token-drafts",
-                           {"ref": "main", "inputs": {}})])
-        self.assertIn("sync: cat/plain 1.1: gentoo-zh-drafts/plain: dispatched .github/workflows/sync.yml",
-                      result.stdout)
+                           {"ref": "main", "inputs": {"tag": "rust-v1.1"}})])
+        self.assertIn("gentoo-zh-drafts/plain: dispatched .github/workflows/sync.yml", result.stdout)
         self.assertIn("gentoo-zh-drafts/other: not one sync workflow", result.stderr)
         self.assertIn("gentoo-zh-drafts/plain-none: not one sync workflow (none)", result.stderr)
-        self.assertEqual(targets, {})
-        self.assertEqual(sorted(line.split()[5] for line in self.ledger.read_text().splitlines()),
+        self.assertEqual(targets["cat/plain"]["state"], "escalate")
+        self.assertEqual(sorted(e[2] for e in bundles.history_of(self.ledger.read_text().splitlines(),
+                                                                 "cat/plain", "1.1") if e[0] == "sync"),
                          ["gentoo-zh-drafts/other", "gentoo-zh-drafts/plain", "gentoo-zh-drafts/plain-none"])
 
         self.server.calls.clear()
@@ -642,6 +643,32 @@ class SyncKickTest(Harness):
         self.assertEqual((self.posts(), self.listed()), ([], []))
         # a new version is asked again
         self.plan([PLAIN_TARGET | {"version": "1.2"}])
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_literal_repo_alias_and_upstream_tag_with_slash(self):
+        (self.repo / 'cat/plain/plain-1.1.ebuild').write_text('MY_PN="Plain-Go"\n'
+            'SRC_URI="https://github.com/gentoo-zh-drafts/${MY_PN}/releases/download/app/v${PV}/vendor"')
+        toml = self.repo / bundles.DEFAULT_TOML
+        toml.write_text(toml.read_text().replace('"rust-v"', '"app/v"'))
+        self.route("GET", "/repos/gentoo-zh-drafts/Plain-Go/releases/tags/app%2Fv1.1", RELEASED)
+        _, targets, _ = self.plan([PLAIN_TARGET])
+        self.assertEqual(targets["cat/plain"]["state"], "ready")
+        self.assertEqual(self.posts(), [])
+
+    def test_missing_tag_escalates_then_its_release_clears_the_wait(self):
+        self.kick_routes()
+        for name in ("other", "plain-none"):
+            self.route("GET", f"/repos/gentoo-zh-drafts/{name}/releases/tags/rust-v1.1", RELEASED)
+        self.route("GET", "/repos/gentoo-zh-drafts/plain/releases/tags/rust-v1.2", RELEASED)
+        for i in range(1, bundles.OBSERVATION_LIMIT + 1):
+            _, targets, _ = self.plan([PLAIN_TARGET])
+            target = targets["cat/plain"]
+            self.assertEqual(target["state"], "pending" if i < bundles.OBSERVATION_LIMIT else "escalate")
+        self.assertIn("rust-v1.1", target["reason"])
+        self.assertIn("not ready after", target["reason"])
+        self.route("GET", "/repos/gentoo-zh-drafts/plain/releases/tags/rust-v1.1", RELEASED)
+        _, targets, _ = self.plan([PLAIN_TARGET])
+        self.assertEqual(targets["cat/plain"]["state"], "ready")
         self.assertEqual(len(self.posts()), 1)
 
     def test_a_refused_dispatch_is_a_warning_recorded_once(self):
@@ -657,6 +684,8 @@ class SyncKickTest(Harness):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(targets["cat/ready"]["state"], "ready")
                 self.assertIn(f"refused the dispatch (HTTP {status}: no)", result.stderr)
+                self.assertIn(f"refused the dispatch (HTTP {status}: no)", targets["cat/plain"]["reason"])
+                self.assertTrue(targets["cat/plain"]["escalated_now"])
                 self.assertIn("gentoo-zh-drafts/plain", self.ledger.read_text())
                 self.plan([PLAIN_TARGET, ready])
                 self.assertEqual(len(self.posts()), 1)
@@ -681,7 +710,7 @@ class SyncKickTest(Harness):
         result, _, _ = self.plan([PLAIN_TARGET])
         self.assertIn("gentoo-zh-drafts/plain: enabling .github/workflows/sync.yml failed (HTTP 403: no)", result.stderr)
         self.assertEqual(self.posts(), [])
-        self.assertNotIn("gentoo-zh-drafts/plain", [line.split()[5] for line in self.ledger.read_text().splitlines()])
+        self.assertFalse(any(line.endswith(" gentoo-zh-drafts/plain") for line in self.ledger.read_text().splitlines()))
         self.plan([PLAIN_TARGET])
         self.assertEqual(len(self.posts()), 1)
 
@@ -691,7 +720,7 @@ class SyncKickTest(Harness):
                    (502, {}, {"message": "bad gateway"}), workflows(workflow(11, "sync", "sync.yml")))
         result, _, _ = self.plan([PLAIN_TARGET])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("gentoo-zh-drafts/plain", [line.split()[5] for line in self.ledger.read_text().splitlines()])
+        self.assertFalse(any(line.endswith(" gentoo-zh-drafts/plain") for line in self.ledger.read_text().splitlines()))
         self.plan([PLAIN_TARGET])
         self.assertEqual(len(self.posts()), 1)
 
