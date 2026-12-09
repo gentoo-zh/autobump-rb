@@ -80,7 +80,7 @@ module Autobump
       invalid.call('a bundle is not an object') unless b.is_a?(Hash)
       repo, tag, state, producers = b['repo'], b['release_tag'], b['state'], b['producers']
       invalid.call("bundle repo #{repo.inspect} is not owner/name") unless repo.is_a?(String) && repo.match?(%r{\A[\w.-]+/[\w.-]+\z})
-      invalid.call("bundle #{repo} has no release_tag") unless tag.is_a?(String) && !tag.empty? && !tag.include?('/')
+      invalid.call("bundle #{repo} has no release_tag") unless tag.is_a?(String) && !tag.empty?
       invalid.call("bundle #{repo} state #{state.inspect}") unless STATES.include?(state)
       invalid.call("bundle #{repo} producers is not a list") unless producers.is_a?(Array) && producers.all?(Hash)
       producers.each { |p| producer(p, repo, invalid) }

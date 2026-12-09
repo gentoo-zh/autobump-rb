@@ -55,6 +55,11 @@ if args[:2] == ["issue", "list"]:
     print("\\n".join(titles))
 elif args[:2] == ["issue", "view"]:
     print(titles[args[2]])
+elif args[0] == "api" and "--paginate" in args and Path("status-body").exists():
+    print(json.dumps({"id": 29, "body": Path("status-body").read_text()}))
+elif args[:3] == ["api", "-X", "PATCH"]:
+    assert args[3].endswith("/issues/comments/29")
+    Path("status-body").write_text(args[-1].removeprefix("body="))
 elif args[0] == "api" or args[:2] == ["issue", "comment"]:
     pass
 else:
@@ -167,6 +172,32 @@ class SweepTest(Harness):
         self.assertEqual(len(self.posts(DEPS_DISPATCH)), 1)
         self.assertEqual(parsed["shards"], [])
         self.assertIn("dispatched generator.yml", self.comments()[0])
+
+    def test_manual_sync_updates_only_the_existing_comment_when_released(self):
+        self.titles = {"2": "[nvchecker] cat/manual can be bump to 2.0"}
+        pkg = self.repo / "cat/manual"
+        pkg.mkdir(parents=True)
+        (pkg / "manual-1.ebuild").write_text('SRC_URI="https://github.com/gentoo-zh-drafts/${PN}/releases/download/${PV}/deps"')
+        repo = "/repos/gentoo-zh-drafts/manual"
+        self.route("GET", repo, REPO)
+        self.route("GET", repo + "/actions/workflows?per_page=100", controller.workflows(controller.workflow(1, "sync", "mirror.yml")))
+        self.route("POST", repo + "/actions/workflows/1/dispatches", ACCEPTED)
+        plan, _ = self.plan_and_collect()
+        self.assertEqual(plan["shards"], [])
+        self.assertEqual(self.posts()[0][3]["inputs"], {"tag": "2.0"})
+        waiting, = self.comments()
+        status = self.repo / "status-body"
+        status.write_text(waiting)
+        self.route("GET", repo + "/releases/tags/2.0", RELEASED)
+        for _ in range(2):
+            plan, _ = self.plan_and_collect()
+            self.assertEqual(plan["shards"], [])
+        self.assertIn("released. Bump it by hand", status.read_text())
+        self.assertIn(RELEASED[2]["html_url"], status.read_text())
+        status.unlink()
+        self.plan_and_collect()
+        self.assertEqual(self.comments(), [waiting])
+        self.assertEqual((self.tmp / "gh.log").read_text().count('"PATCH"'), 1)
 
     def test_only_ready_bundles_reach_a_shard(self):
         self.titles = {

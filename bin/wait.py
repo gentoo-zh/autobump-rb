@@ -5,7 +5,7 @@
 
 The items come from that run's artifacts: autobump-bundles (bundles.json targets still pending)
 and every autobump-delta-* (the `waits` a shard wrote for a per-version deps artifact that
-answered 404), for packages with `autobump` set in overlay.toml. Each round drops the items whose
+answered 404). Only shard waits require autobump opt-in. Each round drops the items whose
 issue is closed, judges the rest, and once no autobump.yml run is active dispatches autobump.yml
 once with every issue that became ready. An item is woken once; at the deadline the ones left
 are printed. A bundle whose producer failed with nothing released is not waited for: it is
@@ -102,7 +102,7 @@ def wait_items(found, opted_in):
         for entry in entries:
             item = {"issue": str(entry["issue"]), "package": entry["package"], "version": entry["version"],
                     "url": entry.get("url")}
-            if item["package"] in opted_in:
+            if name == "autobump-bundles" or item["package"] in opted_in:
                 items.setdefault((item["issue"], item["package"], item["version"]), item)
     return list(items.values())
 
@@ -212,10 +212,10 @@ def main(argv):
     toml = Path(args.overlay, bundles.DEFAULT_TOML)
     opted_in = {p for p, t in tomllib.loads(toml.read_text()).items()
                 if isinstance(t, dict) and t.get("autobump") not in (None, False)}
-    index, _ = bundles.load_index(toml)
     client = connect(token)
 
     items = wait_items(documents(client(), args.repo, args.run_id, token), opted_in)
+    index, _ = bundles.load_index(toml, sync_packages=(i["package"] for i in items if not i["url"]), root=args.overlay)
     until = now() + args.deadline
     failed = []
     while items:

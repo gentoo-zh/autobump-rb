@@ -157,6 +157,7 @@ class WaitTest(unittest.TestCase):
             "autobump-delta-plan": ("autobump-delta-plan.json", {"bundles": []}),
             "autobump-evidence-0": ("x.json", {}),
         })
+        self.route("GET", f"{OVERLAY}/issues/2", CLOSED)
         for issue in ("1", "3", "5"):
             self.route("GET", f"{OVERLAY}/issues/{issue}", OPEN)
         self.route("GET", OVERLAY, (200, {}, {"default_branch": "master"}))
@@ -196,6 +197,14 @@ class WaitTest(unittest.TestCase):
 
     def paths(self):
         return [c[1] for c in self.server.calls]
+
+    def test_ready_manual_bundle_wakes_its_issue(self):
+        self.route("GET", f"{OVERLAY}/issues/2", OPEN)
+        self.route("GET", TAG.replace("drafts/drafts", "drafts/manual").replace("1.0", "2.0"), RELEASED)
+        self.route("GET", PRODUCER.replace("drafts/drafts", "drafts/manual"), BUILT)
+        self.route("GET", DISPATCHED, dispatched_runs("in_progress", "2"))
+        self.waiter("--deadline", "600")
+        self.assertEqual(self.dispatched(), ["2"])
 
     def test_items_are_pending_targets_and_waits_of_opted_in_packages(self):
         code, output = self.waiter("--dry-run")

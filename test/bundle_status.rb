@@ -142,6 +142,8 @@ check 'every GitHub conclusion loads', conclusions.filter_map { |c|
 
 # --- which URIs a bundle covers: host, repo and release tag exactly
 s = status(bundle)
+check 'a tag with a slash covers its asset',
+      status(bundle(tag: 'app/v2')).covering("https://github.com/#{REPO}/releases/download/app/v2/vendor.tar.xz")&.id, 'node_modules'
 check 'a .tar.zst asset of the release is covered', s.covering("#{RELEASE}/deepseek-harness-0.2.0-rc.2-node_modules.tar.zst")&.id, 'node_modules'
 check 'the MY_PV-expanded tag, not the Gentoo version, is what matches',
       [s.covering("#{RELEASE}/x.tar.xz").nil?,
