@@ -8,6 +8,7 @@ module Autobump
   #    unresolved-soname notice that resolves once RDEPEND is installed).
   #  - Source: only build-tested with --install (surface diff otherwise).
   #  - --install: copy into the live overlay if separate, accept ~amd64 overlay-wide,
+  #    and for each dependency only a ~arch keyword masks, accept that one version and retry;
   #    emerge with CI's exact elog config, gate on the elog byte-for-byte like CI,
   #    smoke the version, advisory GUI launch probe, advisory qa-vdb linked-libs check.
   #  - Payload removals ArtifactDiff left pending: accepted only after a clean install and a
@@ -81,6 +82,26 @@ module Autobump
       emerge_output.include?('The following USE changes are necessary')
     end
 
+    # How often a refused emerge is retried with more keywords accepted: accepting one
+    # dependency can uncover the next masked one.
+    KEYWORD_ROUNDS = 4
+    MASKED_ATOM = /^.*All ebuilds that could satisfy .* have been masked\.$/
+    MASKED_VERSION = %r{^- ([^\s:]+)(?:::\S+)? \(masked by: (.*)\)$}
+    LIVE_VERSION = /[-.]9{4,}(?:-r\d+)?\z/
+
+    # The package.accept_keywords entries a refused emerge needs: for each masked atom the first
+    # version (portage lists the highest first) that a ~arch keyword alone masks. package.mask, a
+    # licence, a missing keyword or a second reason is a maintainer's decision, so a version
+    # masked by any of those is never accepted.
+    def self.keyword_entries(emerge_output)
+      blocks = emerge_output.split(MASKED_ATOM).drop(1)
+      blocks.filter_map do |block|
+        versions = block.scan(MASKED_VERSION).reject { |cpv, _| cpv.match?(LIVE_VERSION) }
+        cpv, reason = versions.find { |_, why| why.match?(/\A~\S+ keyword\z/) }
+        "=#{cpv} #{reason.delete_suffix(' keyword')}" if cpv
+      end.uniq
+    end
+
     def self.own_elog?(path, cat, pn, newver)
       File.basename(path).start_with?("#{cat}:#{pn}-#{newver}:") ||
         path.include?("/#{cat}/#{pn}-#{newver}:")
@@ -145,6 +166,15 @@ module Autobump
     end
 
     def self.hash_only?(path) = File.basename(path).match?(HASH_ONLY)
+
+    # The new version's dependencies, for an unpack that fails without them.
+    def install_dependencies
+      prepare_emerge
+      out, erc = emerge('--onlydeps')
+      emerge_failed(out, erc) unless erc.zero?
+    ensure
+      remove_keywords
+    end
 
     private
 
@@ -284,7 +314,8 @@ module Autobump
       Log.ok 'ebuild install clean (soname resolution deferred to the emerge)'
     end
 
-    def install_and_smoke
+    # Put the new version where emerge finds it, with its keywords accepted.
+    def prepare_emerge
       c = @c; cfg = c.cfg; nul = File::NULL
       Dir.chdir(c.pkgdir) do
         if cfg.separate_overlay
@@ -300,28 +331,66 @@ module Autobump
       end
       # accept ~amd64 overlay-wide (build deps of overlay pkgs are often overlay pkgs)
       system(*sudocmd('mkdir', '-p', '/etc/portage/package.accept_keywords'), err: nul)
-      kwfile = "/etc/portage/package.accept_keywords/autobump-#{c.pn}"
       # the overlay-wide accept must name THIS overlay's repo, not a hardcoded one
       repo_name = (File.read("#{cfg.repo}/profiles/repo_name").strip rescue 'gentoo-zh')
-      IO.popen([*sudocmd('tee', kwfile), { out: nul }], 'w') do |io|
-        io.puts "#{c.pkg} ~amd64"; io.puts "*/*::#{repo_name} ~amd64"
+      remove_keywords
+      add_keywords(["#{c.pkg} ~amd64", "*/*::#{repo_name} ~amd64", *c.accepted_keywords])
+    end
+
+    def keywords_file = "/etc/portage/package.accept_keywords/autobump-#{@c.pn}"
+
+    def add_keywords(entries)
+      IO.popen([*sudocmd('tee', '-a', keywords_file), { out: File::NULL }], 'w') { |io| io.puts entries }
+    end
+
+    def remove_keywords
+      system(*sudocmd('rm', '-f', keywords_file), err: File::NULL)
+    end
+
+    # Emerge until it succeeds, fails for another reason than ~arch keywords, or the rounds run out.
+    def emerge(*flags)
+      c = @c
+      rounds = 0
+      loop do
+        out, erc = emerge_once(*flags)
+        return [out, erc] if erc.zero? || erc == 124 || rounds == KEYWORD_ROUNDS
+
+        entries = BuildTest.keyword_entries(out) - c.accepted_keywords.to_a
+        return [out, erc] if entries.empty?
+
+        rounds += 1
+        c.accepted_keywords = c.accepted_keywords.to_a + entries
+        c.evidence.write('accepted-keywords.txt', c.accepted_keywords.join("\n") + "\n")
+        Log.log "accepting #{entries.join(', ')} and retrying the emerge"
+        add_keywords(entries)
       end
+    end
+
+    def emerge_once(*flags)
+      c = @c; cfg = c.cfg
       # pretend first: if a heavy dependency would build from source (no matching binpkg on
       # the binhost), the real emerge would blow the op-timeout. Defer now, culprit named,
       # instead of burning the whole timeout on a build CI cannot finish.
       heavy = heavy_from_source
       raise Abort, "would build #{heavy.join(', ')} from source (no matching binpkg); this exceeds the CI op-timeout. Not a mechanical bump for CI -- needs a matching binpkg or the build box." unless heavy.empty?
       # emerge with CI's exact elog config so we gate the same way CI does.
-      plog = ev('plog')
       # LC_ALL=C so emerge_failed's English mask/blocker regex matches on any locale.
       cmd = ['timeout', cfg.op_timeout.to_s, cfg.sudo, 'env', 'LC_ALL=C',
              'PORTAGE_ELOG_CLASSES=qa warn error', 'PORTAGE_ELOG_SYSTEM=save',
-             "PORTAGE_LOGDIR=#{plog}", 'emerge', '--oneshot', '--quiet', "=#{c.pkg}-#{c.newver}"].reject(&:empty?)
+             "PORTAGE_LOGDIR=#{ev('plog')}", 'emerge', '--oneshot', '--quiet', *flags, "=#{c.pkg}-#{c.newver}"].reject(&:empty?)
       out = IO.popen(cmd, err: [:child, :out], &:read).scrub
       erc = $?.exitstatus || (128 + ($?.termsig || 0)) # a signal-killed emerge is not nil
       c.evidence.write('emerge.log', out)
+      [out, erc]
+    end
+
+    def install_and_smoke
+      c = @c; cfg = c.cfg
+      prepare_emerge
+      out, erc = emerge
       return emerge_failed(out, erc) unless erc.zero?
 
+      note_keywords
       # THE elog gate: a saved qa/warn/error elog from the BUMPED package fails the merge
       # (the go.mod-QA notice goes only to elog). Scope it to the package's own elog files
       # ("<cat>:<pn>-<ver>:<ts>.log") -- a dependency the emerge pulled in writes its own
@@ -333,7 +402,7 @@ module Autobump
       # match BOTH portage layouts so a split-elog host doesn't silently pass a real elog:
       #   default flat  -> elog/<cat>:<pn>-<newver>:<ts>.log   (basename carries cat:)
       #   split-elog    -> elog/<cat>/<pn>-<newver>:<ts>.log   (cat is a dir, basename has no cat:)
-      found = `#{cfg.sudo} find #{plog.shellescape}/elog -type f 2>/dev/null`.lines.map(&:chomp).reject(&:empty?)
+      found = `#{cfg.sudo} find #{ev('plog').shellescape}/elog -type f 2>/dev/null`.lines.map(&:chomp).reject(&:empty?)
       elog_files = found.select { |f| BuildTest.own_elog?(f, c.cat, c.pn, c.newver) }
       if elog_files.any?
         dump = elog_files.map { |f| `#{cfg.sudo} cat #{f.shellescape} 2>/dev/null` }.join
@@ -347,7 +416,15 @@ module Autobump
       gui_probe if c.gui && !`command -v Xvfb 2>/dev/null`.strip.empty?
       qa_vdb
     ensure
-      system(*sudocmd('rm', '-f', kwfile), err: nul) if defined?(kwfile) && kwfile
+      remove_keywords
+    end
+
+    # A user on stable keywords has to accept the same versions, so the PR names them.
+    def note_keywords
+      entries = @c.accepted_keywords.to_a
+      return if entries.empty?
+
+      (@c.info_notes ||= []) << "built with #{entries.join(', ')} in package.accept_keywords; stable users need the same"
     end
 
     def smoke_version
