@@ -126,7 +126,7 @@ elif issue in {"18", "19"}:
     raise SystemExit(3)
 elif issue == "5":
     print(f"== evidence: {os.environ['EVIDENCE_DIR']} ==")
-    print("! build host timed out")
+    print(f"!! {os.environ.get('ABORT_REASON', 'build host timed out')}")
     raise SystemExit(2)
 elif issue == "14":
     print("!!! Couldn't download 'x.tar.gz'. Aborting.")
@@ -599,9 +599,56 @@ class AutobumpSweepTest(unittest.TestCase):
         self.assertEqual(len(self.attempt_lines()), 1)
         self.assertNotIn("cat/transient 4.0 deferred-transient", self.done.read_text())
 
+    def test_the_same_deferral_twice_in_a_row_needs_a_manual_bump(self):
+        self.assertEqual(self.run_sweep("5", "--comment").returncode, 0)
+        result = self.run_sweep("5", "--comment")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("#5  deferred after 2 transient attempts: build host timed out", result.stdout)
+        self.assertIn("cat/transient 4.0 deferred-transient", self.done.read_text())
+        self.assertIn("Will retry automatically.", self.comments_on("5")[1])
+        self.assertIn("gave up on `cat/transient` → `4.0` after 2 tries: build host timed out. "
+                      "The last two failed the same way, so it needs a manual bump.", self.comments_on("5")[-1])
+        self.assertNotIn("Will retry", self.comments_on("5")[-1])
+
+    def test_a_worker_told_of_the_same_deferral_gives_up_too(self):
+        summaries = []
+        for run in range(2):
+            plan = json.loads(self.run_sweep("5", "--plan", "1").stdout)
+            delta = Path(self.tempdir.name) / f"delta-{run}.json"
+            worker = self.run_worker(plan["shards"][0]["items"], delta)
+            self.assertEqual(worker.returncode, 0, worker.stderr)
+            summaries.append(self.run_collect(plan, delta).stdout)
+
+        self.assertIn("try 1", summaries[0])
+        self.assertIn("#5  deferred after 2 transient attempts", summaries[1])
+
+    def test_a_different_reason_in_between_is_not_the_same_deferral(self):
+        for reason in ("mirror down", "build host timed out"):
+            result = self.run_sweep("5", environment_extra={"ABORT_REASON": reason})
+            self.assertIn("not attempted (transient", result.stdout)
+        result = self.run_sweep("5", "--comment", environment_extra={"ABORT_REASON": "mirror down"})
+
+        self.assertIn("#5  deferred after 3 transient attempts: mirror down", result.stdout)
+        self.assertIn("A maintainer may need to bump it by hand.", self.comments_on("5")[-1])
+
+    def test_an_attempt_from_before_reasons_were_kept_matches_nothing(self):
+        attempts = self.state_home / "autobump" / "attempts"
+        attempts.write_text("cat/transient 4.0 2026-09-01 777\n")
+        result = self.run_sweep("5")
+
+        self.assertIn("#5  not attempted (transient, try 2)", result.stdout)
+
+    def test_a_bundle_still_missing_keeps_its_three_tries(self):
+        reason = {"ABORT_REASON": "per-version deps artifact missing (HTTP 404): https://example.org/x.tar.xz"}
+        self.run_sweep("5", environment_extra=reason)
+        result = self.run_sweep("5", environment_extra=reason)
+
+        self.assertIn("#5  not attempted (transient, try 2)", result.stdout)
+
     def test_exit_2_past_cap_becomes_terminal_defer(self):
-        self.assertEqual(self.run_sweep("5").returncode, 0)
-        self.assertEqual(self.run_sweep("5").returncode, 0)
+        for reason in ("one", "two"):
+            self.assertEqual(self.run_sweep("5", environment_extra={"ABORT_REASON": reason}).returncode, 0)
         result = self.run_sweep("5")
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -610,8 +657,8 @@ class AutobumpSweepTest(unittest.TestCase):
         self.assertEqual(len(self.attempt_lines()), 3)
         self.assertTrue(
             all(
-                # date plus the run the attempt came from, so a redelivered delta is not a retry
-                re.fullmatch(r"cat/transient 4\.0 \d{4}-\d{2}-\d{2} \S+", line)
+                # date plus the run the attempt came from and its reason's digest, so a redelivered delta is not a retry
+                re.fullmatch(r"cat/transient 4\.0 \d{4}-\d{2}-\d{2} \S+ [0-9a-f]{12}", line)
                 for line in self.attempt_lines()
             )
         )
