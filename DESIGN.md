@@ -30,7 +30,7 @@ The op-registry deepening and richer GUI-package handling live in a sibling repo
 | evidence pack | `evidence.rb` | the `exit 3` evidence directory |
 | 3 preflight | `preflight.rb`, `cleanup.rb` | clean-tree gate, sync master, branch, baseline pkgcheck |
 | 4 distfiles | `distfiles.rb` | write the new ebuild, fetch, regenerate Manifest |
-| 5 artifact diff | `artifact_diff.rb` | payload file-tree diff (a removal nothing names waits for stage 6) / source build-surface diff (a Cargo feature the ebuild never names is ignored) |
+| 5 artifact diff | `artifact_diff.rb` | payload file-tree diff (a removal nothing names waits for stage 6; an unpack that fails is retried with the dependencies installed, then the diff is skipped and the PR says so) / source build-surface diff (a Cargo feature the ebuild never names is ignored) |
 | 5b toolchain | `toolchain.rb` | raise an explicit Go/Rust floor (`>=dev-lang/go-X`, `RUST_MIN_VER`) to the new source's; note a missing atom on a draft PR; report blocked when ::gentoo lacks the compiler; escalate when the atoms cannot be raised in place |
 | 6 build test | `build_test.rb` | emerge with CI's elog config, accepting the one version of a dependency that only a ~arch keyword masks (named in the PR body), gate, smoke, GUI probe, qa-vdb; accept stage 5's pending removals only after a clean install and a smoke test that ran the app |
 | 7 finalize | `finalize.rb` | drop old ebuild (per-package `keep_old = N` keeps the N most-recent instead), pkgcheck delta, commit as the bot |
