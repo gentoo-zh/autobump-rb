@@ -98,6 +98,14 @@ check 'payload: old distfile gone -> warn',
       must: ['Warning: no old→new diff', 'check the payload before merging'],
       absent: ['<details>']
 
+# C2. the payload does not unpack -> no diff, and the reason
+check 'payload: an unpack that failed -> Warning naming the ebuild',
+      render(ctx(ev_with('c2'),
+                 pkg: 'app-text/lemminx-bin', old_pvr: '0.40.0', newver: '0.40.1', old_pv: '0.40.0',
+                 payload: true, unpack_failed: 'lemminx-bin-0.40.0.ebuild', smoke: 'installed')),
+      must: ['Warning: no old→new diff: `lemminx-bin-0.40.0.ebuild` does not unpack', 'check the payload before merging'],
+      absent: ['<details>', 'not compared']
+
 # D. source build surface changed -> folded diff, both +/- shown
 check 'source: surface changed -> folded diff',
       render(ctx(ev_with('d', 'surface-added.txt' => "cmake-WITH_QT6:\nmeson-option:wayland\n",

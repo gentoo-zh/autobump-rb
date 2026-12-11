@@ -199,6 +199,7 @@ module Autobump
     def diff_lines
       c = @c
       return ['', "Warning: no old→new diff: upstream keeps only its latest release, so the old distfile (#{c.old_pvr}) 404s — check the payload before merging"] if c.old_distfile_missing
+      return ['', "Warning: no old→new diff: `#{c.unpack_failed}` does not unpack even with the dependencies installed — check the payload before merging"] if c.unpack_failed
       kind = c.payload ? 'payload' : 'build-option surface'
       af   = c.payload ? 'tree-added-real.txt'   : 'surface-added.txt'
       rf   = c.payload ? 'tree-removed-real.txt' : 'surface-removed.txt'

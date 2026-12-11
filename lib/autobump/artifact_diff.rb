@@ -495,13 +495,20 @@ module Autobump
         @c.pn.end_with?('-bin')
     end
 
-    # ebuild clean unpack; list the workdir file tree. nil if unpack fails.
+    # ebuild clean unpack; list the workdir file tree. If unpack fails: nil, with the end of its
+    # output printed and the ebuild and exit code kept for the payload diff.
     # MUST run in pkgdir: the pipeline stays cd'd in PKGDIR from stage 4 through stage 6,
     # and `ebuild` is invoked by basename. (A --diff-only test caught this: without the
     # chdir the unpack fails and a clean source bump wrongly escalates.)
     def tree_of(eb, out)
-      _, ok = Dir.chdir(@c.pkgdir) { @c.sh('ebuild', eb, 'clean', 'unpack', sudo: true, timeout: @c.cfg.op_timeout) }
-      return nil unless ok
+      log, ok, code = Dir.chdir(@c.pkgdir) { @c.sh('ebuild', eb, 'clean', 'unpack', sudo: true, timeout: @c.cfg.op_timeout) }
+      unless ok
+        @c.evidence.write('unpack.log', log)
+        puts log.lines.last(20).join
+        @unpack_failed = eb
+        @unpack_code = code
+        return nil
+      end
       pvr = File.basename(eb, '.ebuild').sub(/\A#{Regexp.escape(@c.pn)}-/, '')
       tmpd = `portageq envvar PORTAGE_TMPDIR 2>/dev/null`.strip
       tmpd = '/var/tmp' if tmpd.empty?
@@ -518,6 +525,34 @@ module Autobump
       `comm #{flag} #{a.shellescape} #{b.shellescape}`
     end
 
+    # Both unpacked payloads, or nil. pkg_setup or src_unpack may need a dependency: java-pkg-2
+    # dies in pkg_setup without java-config. So a failure is tried once more with the new
+    # version's dependencies installed; the install test needs them anyway.
+    def payload_trees
+      c = @c
+      trees = unpack_both and return trees
+      raise_if_timed_out
+      raise Abort, "unpack of #{@unpack_failed} failed" unless c.install && !c.diff_only
+
+      Log.log "unpack of #{@unpack_failed} failed; installing the dependencies and trying again"
+      BuildTest.new(c).install_dependencies
+      trees = unpack_both and return trees
+      raise_if_timed_out
+    end
+
+    def unpack_both
+      c = @c
+      wd_old = tree_of(File.basename(c.old_ebuild), ev('tree-old.txt')) or return
+      wd_new = tree_of(File.basename(c.new_ebuild), ev('tree-new.txt')) or return
+      [wd_old, wd_new]
+    end
+
+    def raise_if_timed_out
+      return unless @unpack_code == 124
+
+      raise Abort, "unpack of #{@unpack_failed} timed out (>#{@c.cfg.op_timeout}s): not a defect. Deferring."
+    end
+
     # payload branch (396-431): removed path is dangerous unless it is a benign
     # version-embedded rename (old path with OLD_PV->NEWVER appears in added). A removal that
     # removal_blockers cannot tie to anything is left to BuildTest instead of escalating here.
@@ -527,8 +562,12 @@ module Autobump
         Log.log 'payload: OLD distfile unavailable -> tree diff skipped; the PR is flagged "no diff" for human review'
         return
       end
-      wd_old = tree_of(File.basename(c.old_ebuild), ev('tree-old.txt')) or (raise Abort, 'unpack old failed')
-      wd_new = tree_of(File.basename(c.new_ebuild), ev('tree-new.txt')) or (raise Abort, 'unpack new failed')
+      wd_old, wd_new = payload_trees
+      unless wd_new
+        c.unpack_failed = @unpack_failed
+        Log.log "payload: #{@unpack_failed} does not unpack -> tree diff skipped; the install test decides and the PR says so"
+        return
+      end
       File.write(ev('tree-removed.txt'), comm('-23', ev('tree-old.txt'), ev('tree-new.txt')))
       File.write(ev('tree-added.txt'),   comm('-13', ev('tree-old.txt'), ev('tree-new.txt')))
       removed = File.readlines(ev('tree-removed.txt')).map(&:chomp).reject(&:empty?)

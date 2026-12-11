@@ -28,6 +28,7 @@ module Autobump
     :multiarch, :gui, :payload, :smoke, :armed, :old_distfile_missing, :keep_old,
     :rewrite_var, :rewrite_url, :rewrite_regex, :copied_ebuild, :bundles, :gui_failures,
     :accepted_diffs, :info_notes, :payload_pending, :accepted_keywords,
+    :unpack_failed,
     keyword_init: true
   ) do
     # sh runs emerge, ebuild phases and the freshly installed upstream programs (smoke and GUI
